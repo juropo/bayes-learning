@@ -133,7 +133,7 @@ network = CrossImpactNetwork(
     ],
     cross_impacts=cross_impacts,
 )
-built = build_network(network, mode="independent", initial_joint=None)
+built = build_network(network)
 
 from cross_impact.pyagrum_export import to_pyagrum
 

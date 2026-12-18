@@ -61,7 +61,7 @@ def test_fitted_joint_is_a_valid_distribution():
     cross_impacts, marginals = cross_impacts_from_joint(truth)
     network, _ = _fully_connected_network(list(range(N_FACTORS)), marginals, cross_impacts)
 
-    built = build_network(network, mode="exact")
+    built = build_network(network, return_joint=True)
 
     assert built.joint.sum() == 1.0 or abs(built.joint.sum() - 1.0) < 1e-6
     assert np.all(built.joint >= -1e-9)
@@ -77,8 +77,8 @@ def test_processing_order_has_only_a_small_effect():
     net_a, pos_a = _fully_connected_network(order_a, marginals, cross_impacts)
     net_b, pos_b = _fully_connected_network(order_b, marginals, cross_impacts)
 
-    joint_a = _joint_in_ground_truth_order(build_network(net_a, mode="exact").joint, pos_a)
-    joint_b = _joint_in_ground_truth_order(build_network(net_b, mode="exact").joint, pos_b)
+    joint_a = _joint_in_ground_truth_order(build_network(net_a, return_joint=True).joint, pos_a)
+    joint_b = _joint_in_ground_truth_order(build_network(net_b, return_joint=True).joint, pos_b)
 
     total_abs_diff = np.abs(joint_a - joint_b).sum()
     # Appendix B reports 0.013-0.027 total absolute difference for an
@@ -95,7 +95,7 @@ def test_iterative_fit_agrees_with_direct_joint_fit():
     cross_impacts, marginals = cross_impacts_from_joint(truth)
     network, _ = _fully_connected_network(list(range(N_FACTORS)), marginals, cross_impacts)
 
-    iterative = build_network(network, mode="exact").joint
+    iterative = build_network(network, return_joint=True).joint
     direct = fit_joint_distribution(network)
 
     total_abs_diff = np.abs(iterative - direct).sum()

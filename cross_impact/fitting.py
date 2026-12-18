@@ -40,6 +40,7 @@ relates to (and differs from) the cvxpy "kl" solve.
 from __future__ import annotations
 
 import itertools
+import warnings
 
 import cvxpy as cp
 import numpy as np
@@ -64,20 +65,38 @@ def _residual_term(lhs: cp.Expression, target: np.ndarray, loss: str) -> cp.Expr
     raise ValueError(f"unknown loss {loss!r}; expected 'least_squares' or 'kl'")
 
 
+# Many important probabilities here are small (e.g. per-step death or rare
+# care states around 1e-3..1e-4), so default solver tolerances (OSQP ~1e-5,
+# often returning "optimal_inaccurate") are far too loose. Clarabel is an
+# interior-point solver; with these tolerances it converges to ~1e-10.
+CLARABEL_SETTINGS = dict(
+    tol_gap_abs=1e-10,
+    tol_gap_rel=1e-10,
+    tol_feas=1e-10,
+    tol_ktratio=1e-10,
+    max_iter=2000,
+    # parent-configuration weights span many orders of magnitude
+    equilibrate_min_scaling=1e-10,
+    equilibrate_max_scaling=1e10,
+    equilibrate_max_iter=100,
+)
+SCS_SETTINGS = dict(eps_abs=1e-10, eps_rel=1e-10, max_iters=200_000)
+
+
 def _solve(problem: cp.Problem) -> None:
-    # cvxpy's default solver choice (e.g. Clarabel for an exponential-cone
-    # "kl" problem) is usually fine, but can fail to converge on the larger
-    # per-node problems (many parents/states) that the "kl" loss produces.
-    # SCS is slower but consistently robust at that scale, so it's the
-    # fallback rather than the default.
+    """Solve to high accuracy with Clarabel. SCS (first-order, robust on the
+    larger exponential-cone "kl" problems) is only a fallback, and an
+    inaccurate solution from it is reported rather than silently accepted."""
     try:
-        problem.solve(verbose=True)
-        if problem.status in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):
+        problem.solve(solver=cp.CLARABEL, **CLARABEL_SETTINGS)
+        if problem.status == cp.OPTIMAL:
             return
     except cp.error.SolverError:
         pass
-    problem.solve(solver=cp.SCS)
-    if problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):
+    problem.solve(solver=cp.SCS, **SCS_SETTINGS)
+    if problem.status == cp.OPTIMAL_INACCURATE:
+        warnings.warn("cvxpy returned an inaccurate solution (Clarabel failed, SCS fallback)")
+    elif problem.status != cp.OPTIMAL:
         raise RuntimeError(f"cvxpy failed to find an optimal solution (status {problem.status!r})")
 
 
@@ -88,6 +107,8 @@ def fit_conditional_distribution(
     cross_impacts: list[np.ndarray],
     loss: str = "least_squares",
     engine: str = "cvxpy",
+    min_config_weight: float = 1e-10,
+    prior_weight: float = 1e-8,
 ) -> np.ndarray:
     """Fit q(k | s_parents) -- one factor's conditional probability table --
     to minimize deviation from the cross-impact-implied joint probabilities
@@ -126,7 +147,23 @@ def fit_conditional_distribution(
     configs = list(itertools.product(*(range(d) for d in parent_dims))) or [()]
     parent_weight = np.asarray(parent_joint, dtype=float).reshape(n_configs)
 
-    x = cp.Variable((n_states, n_configs), nonneg=True)
+    # Parent configurations with (practically) zero probability hardly affect
+    # the objective or the constraints, so their CPT columns are undetermined
+    # at solver precision, and their tiny weights make the problem badly
+    # conditioned. Leave them out of the optimization and give them the
+    # product-of-multipliers combination of the cross-impacts instead,
+    # q(k | config) ~ p_hat_k * prod_j C^j[k, l_j]; their small contribution
+    # stays in the constraints as a constant, so the marginal still holds exactly.
+    keep = parent_weight >= min_config_weight
+    if not keep.any():
+        keep[:] = True
+    drop = ~keep
+    default = np.repeat(marginal[:, None], n_configs, axis=1)
+    for p_idx, C in enumerate(cross_impacts):
+        default = default * C[:, [cfg[p_idx] for cfg in configs]]
+    default /= default.sum(axis=0, keepdims=True)
+
+    x = cp.Variable((n_states, int(keep.sum())), nonneg=True)
 
     residual_terms = []
     for p_idx, (C, p_hat_j) in enumerate(zip(cross_impacts, parent_marginals)):
@@ -135,18 +172,44 @@ def fit_conditional_distribution(
         # state l, else 0 -- so x @ weighted.T sums, per (k, l), q(k|config) *
         # q(config) over exactly the configs where parent p_idx = l.
         weighted = _indicator_matrix(configs, p_idx, n_p) * parent_weight
-        lhs = x @ weighted.T  # shape (n_states, n_p)
-        target = C * marginal[:, None] * p_hat_j[None, :]
-        residual_terms.append(_residual_term(lhs, target, loss))
+        lhs = x @ weighted[:, keep].T + default[:, drop] @ weighted[:, drop].T  # shape (n_states, n_p)
+        scale = marginal[:, None] * p_hat_j[None, :]
+        target = C * scale
+        if loss == "kl" and np.all(scale > 0):
+            # Same objective, better conditioned: kl_div is homogeneous, so
+            # kl(C * s, lhs) = s * kl(C, lhs / s). The cone then works with
+            # multipliers of order 1 instead of products of two small
+            # probabilities, which Clarabel otherwise often can't solve accurately.
+            residual_terms.append(cp.sum(cp.multiply(scale, cp.kl_div(C, cp.multiply(lhs, 1 / scale)))))
+        else:
+            residual_terms.append(_residual_term(lhs, target, loss))
 
+    # Pairwise cross-impact targets barely constrain the CPT columns of
+    # improbable parent configurations, so without this the optimum is
+    # nearly flat: very different columns fit equally well (and interior-point
+    # solvers converge poorly). A small penalty towards the
+    # product-of-multipliers default makes every column well defined; it only
+    # decides columns whose configuration has probability around
+    # prior_weight or less.
+    if prior_weight > 0 and parent_dims:
+        d = default[:, keep]
+        residual_terms.append(
+            prior_weight * (cp.sum(cp.kl_div(x, d)) if loss == "kl" else cp.sum_squares(x - d))
+        )
     objective = cp.Minimize(cp.sum(residual_terms) if residual_terms else 0)
     constraints = [
         cp.sum(x, axis=0) == 1,
-        x @ parent_weight == marginal,
+        # The last state's marginal follows from the others (columns of x and
+        # parent_weight both sum to 1); leaving it out avoids a redundant
+        # equality, which makes the KKT system singular for interior-point
+        # solvers and was a cause of "inaccurate" solves.
+        x[:-1] @ parent_weight[keep] == (marginal - default[:, drop] @ parent_weight[drop])[:-1],
     ]
     _solve(cp.Problem(objective, constraints))
 
-    return np.asarray(x.value).reshape((n_states, *parent_dims))
+    cpt = default.copy()
+    cpt[:, keep] = x.value
+    return cpt.reshape((n_states, *parent_dims))
 
 
 def fit_joint_distribution(network: CrossImpactNetwork, loss: str = "least_squares", engine: str = "cvxpy") -> np.ndarray:

@@ -61,7 +61,8 @@ class CrossImpactNetwork:
 class BuiltNetwork:
     """Result of build_network: cpts[i] is q(k | s_parents), shape
     (n_states_i, *parent_state_dims); joint is the full running joint
-    distribution over all factors (only populated when mode="exact")."""
+    distribution over all factors (only populated when build_network is
+    called with return_joint=True)."""
 
     network: CrossImpactNetwork
     cpts: list[np.ndarray]
@@ -77,19 +78,63 @@ def parent_joint_distribution(joint: np.ndarray | None, parents: tuple[int, ...]
     return joint.sum(axis=non_parent_axes) if non_parent_axes else joint
 
 
-def independent_parent_distribution(marginals: list[np.ndarray], parents: tuple[int, ...]) -> np.ndarray:
-    """Outer product of the parents' own marginals, i.e. the parent joint
-    distribution *assuming* the parents are mutually independent. This is the
-    scalability shortcut tree_network.m uses (via independentPD.m) once
-    tracking the true running joint becomes infeasible; it trades accuracy
-    for a parent-distribution computation whose cost no longer grows with the
-    number of already-processed factors."""
+def exact_parent_distribution(
+    cpts: list[np.ndarray],
+    factors: list[UncertaintyFactor],
+    parents: tuple[int, ...],
+    initial_joint: np.ndarray | None = None,
+) -> np.ndarray:
+    """Exact joint distribution over `parents` (sorted factor indices, one
+    axis each, in that order) implied by the CPTs fitted so far, computed by
+    variable elimination over the parents' ancestors only. If
+    `initial_joint` is given it replaces the CPTs of the first
+    `initial_joint.ndim` factors as one potential over all of them."""
     if not parents:
         return np.array(1.0)
-    result = marginals[parents[0]]
-    for p in parents[1:]:
-        result = np.multiply.outer(result, marginals[p])
-    return result
+    n_given = 0 if initial_joint is None else initial_joint.ndim
+
+    ancestors: set[int] = set()
+    stack = list(parents)
+    while stack:
+        v = stack.pop()
+        if v in ancestors:
+            continue
+        ancestors.add(v)
+        stack.extend(range(n_given) if v < n_given else factors[v].parents)
+
+    potentials: list[tuple[np.ndarray, tuple[int, ...]]] = [
+        (cpts[v], (v, *sorted(factors[v].parents))) for v in ancestors if v >= n_given
+    ]
+    if n_given and any(v < n_given for v in ancestors):
+        potentials.append((initial_joint, tuple(range(n_given))))
+
+    def multiply(pots, keep):
+        labels = sorted({v for _, vs in pots for v in vs})
+        letter = {v: k for k, v in enumerate(labels)}
+        args = []
+        for arr, vs in pots:
+            args += [arr, [letter[v] for v in vs]]
+        return np.einsum(*args, [letter[v] for v in keep], optimize=True)
+
+    # Greedy elimination: always sum out the variable whose combined potential is smallest.
+    n_states = {v: factors[v].n_states for v in ancestors}
+    to_eliminate = ancestors - set(parents)
+    while to_eliminate:
+        def cost(v):
+            vs = {u for _, us in potentials if v in us for u in us}
+            return np.prod([n_states[u] for u in vs])
+        v = min(to_eliminate, key=cost)
+        involved = [p for p in potentials if v in p[1]]
+        potentials = [p for p in potentials if v not in p[1]]
+        keep = tuple(sorted({u for _, us in involved for u in us} - {v}))
+        potentials.append((multiply(involved, keep), keep))
+        to_eliminate.remove(v)
+
+    # Renormalise: CPTs are only solver-accurate, and a parent distribution
+    # that doesn't sum to exactly 1 makes the next node's marginal constraint
+    # infeasible.
+    dist = np.clip(multiply(potentials, tuple(parents)), 0.0, None)
+    return dist / dist.sum()
 
 
 def extend_joint(joint: np.ndarray | None, parents: tuple[int, ...], cpt: np.ndarray) -> np.ndarray:
@@ -170,22 +215,25 @@ def scenario_probability(built: BuiltNetwork, scenario: tuple[int, ...]) -> floa
 
 def build_network(
     network: CrossImpactNetwork,
-    mode: str = "exact",
     loss: str = "least_squares",
     engine: str = "cvxpy",
     initial_joint: np.ndarray | None = None,
+    return_joint: bool = False,
 ) -> BuiltNetwork:
     """Fit every factor's conditional probability table in topological order
-    (Section 3.2/3.4 of the paper). mode="exact" tracks the true running
-    joint over already-processed factors (as energy_network.m/
-    printing_network.m do); mode="independent" instead approximates each
-    node's parent distribution as if its parents were mutually independent
-    (as tree_network.m does), which is far cheaper but only appropriate when
-    the true parent joint is unavailable or infeasible to track. loss/engine
+    (Section 3.2/3.4 of the paper). Each node is fitted against the exact
+    joint distribution of its parents implied by the CPTs fitted before it,
+    so every node's marginal is reproduced exactly. By default that parent
+    distribution is computed by variable elimination over the parents'
+    ancestors (exact_parent_distribution). return_joint=True instead tracks
+    the full running joint over all factors and marginalizes it (as
+    energy_network.m/printing_network.m do) and returns it; its size is the
+    product of all factors' state counts, so leave it off for large
+    networks. loss/engine
     select the per-node fitting objective/algorithm -- see
     fitting.fit_conditional_distribution for the choices.
 
-    initial_joint: optional (mode="exact" only), seeds the running joint with
+    initial_joint: optional, seeds the running joint with
         an already-known distribution over a PREFIX of `network.factors` --
         e.g. extracted from an already-learned gum.BayesNet via
         cross_impact.pyagrum_import.marginals_and_joint_from_pyagrum -- so
@@ -199,13 +247,9 @@ def build_network(
     """
     from cross_impact.fitting import fit_conditional_distribution
 
-    if mode not in ("exact", "independent"):
-        raise ValueError(f"unknown mode {mode!r}")
-    if initial_joint is not None and mode != "exact":
-        raise ValueError('initial_joint requires mode="exact"')
-
     if initial_joint is not None:
-        joint: np.ndarray | None = np.asarray(initial_joint, dtype=float)
+        initial_joint = np.asarray(initial_joint, dtype=float)
+        joint: np.ndarray | None = initial_joint
         n_given = joint.ndim
         for i in range(n_given):
             other_axes = tuple(a for a in range(joint.ndim) if a != i)
@@ -229,10 +273,10 @@ def build_network(
             cpts.append(_conditional_from_joint(joint, own_axis=i, parent_axes=parents))
             continue
 
-        if mode == "exact":
+        if return_joint:
             parent_joint = parent_joint_distribution(joint, parents)
         else:
-            parent_joint = independent_parent_distribution(network.marginals, parents)
+            parent_joint = exact_parent_distribution(cpts, network.factors, parents, initial_joint)
 
         cpt = fit_conditional_distribution(
             marginal=network.marginals[i],
@@ -244,7 +288,7 @@ def build_network(
         )
         cpts.append(cpt)
 
-        if mode == "exact":
+        if return_joint:
             joint = extend_joint(joint, parents, cpt)
 
-    return BuiltNetwork(network=network, cpts=cpts, joint=joint)
+    return BuiltNetwork(network=network, cpts=cpts, joint=joint if return_joint else None)

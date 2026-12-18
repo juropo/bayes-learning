@@ -14,7 +14,7 @@ from cross_impact import CrossImpactNetwork, UncertaintyFactor, build_network, e
 
 def test_structure_matches_network():
     network = energy_network()
-    built = build_network(network, mode="exact")
+    built = build_network(network, return_joint=True)
     bn = to_pyagrum(built)
 
     node_names = {bn.variable(i).name() for i in bn.nodes()}
@@ -29,7 +29,7 @@ def test_structure_matches_network():
 
 def test_cpts_match_fitted_cpts():
     network = energy_network()
-    built = build_network(network, mode="exact")
+    built = build_network(network, return_joint=True)
     bn = to_pyagrum(built)
 
     for i, factor in enumerate(network.factors):
@@ -45,7 +45,7 @@ def test_cpts_match_fitted_cpts():
 
 def test_inference_reproduces_fitted_marginals():
     network = energy_network()
-    built = build_network(network, mode="exact")
+    built = build_network(network, return_joint=True)
     bn = to_pyagrum(built)
 
     ie = gum.LazyPropagation(bn)
@@ -58,7 +58,7 @@ def test_inference_reproduces_fitted_marginals():
 
 
 def test_exports_printing_network():
-    built = build_network(printing_network(), mode="exact")
+    built = build_network(printing_network(), return_joint=True)
     bn = to_pyagrum(built)
     assert bn.size() == 11
     ie = gum.LazyPropagation(bn)
@@ -67,7 +67,7 @@ def test_exports_printing_network():
 
 def test_custom_state_labels():
     network = energy_network()
-    built = build_network(network, mode="exact")
+    built = build_network(network, return_joint=True)
     labels = {0: ["low", "medium", "high"]}
     bn = to_pyagrum(built, state_labels=labels)
     assert list(bn.variable("Nuclear power").labels()) == ["low", "medium", "high"]
@@ -76,7 +76,7 @@ def test_custom_state_labels():
 
 
 def test_wrong_number_of_state_labels_raises():
-    built = build_network(energy_network(), mode="exact")
+    built = build_network(energy_network(), return_joint=True)
     with pytest.raises(ValueError, match="expected 3"):
         to_pyagrum(built, state_labels={0: ["only_one_label"]})
 
@@ -87,6 +87,6 @@ def test_duplicate_names_raise():
         marginals=[np.array([0.5, 0.5]), np.array([0.5, 0.5])],
         cross_impacts={},
     )
-    built = build_network(network, mode="exact")
+    built = build_network(network, return_joint=True)
     with pytest.raises(ValueError, match="unique"):
         to_pyagrum(built)

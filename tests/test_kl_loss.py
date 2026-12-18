@@ -21,7 +21,7 @@ from cross_impact.model import CrossImpactNetwork, UncertaintyFactor
 
 def test_kl_fit_matches_marginals_on_energy_network():
     network = energy_network()
-    built = build_network(network, mode="exact", loss="kl")
+    built = build_network(network, loss="kl", return_joint=True)
 
     assert built.joint.sum() == pytest.approx(1.0, abs=1e-5)
     for i, marginal in enumerate(network.marginals):
@@ -32,8 +32,8 @@ def test_kl_fit_matches_marginals_on_energy_network():
 
 def test_kl_fit_differs_from_least_squares():
     network = energy_network()
-    least_squares = build_network(network, mode="exact", loss="least_squares")
-    kl = build_network(network, mode="exact", loss="kl")
+    least_squares = build_network(network, loss="least_squares", return_joint=True)
+    kl = build_network(network, loss="kl", return_joint=True)
 
     # Same constraints, different objective -- the two fits shouldn't coincide.
     assert not np.allclose(least_squares.joint, kl.joint, atol=1e-3)
@@ -41,7 +41,7 @@ def test_kl_fit_differs_from_least_squares():
 
 def test_kl_fit_matches_marginals_on_printing_network():
     network = printing_network()
-    built = build_network(network, mode="exact", loss="kl")
+    built = build_network(network, loss="kl", return_joint=True)
 
     assert built.joint.sum() == pytest.approx(1.0, abs=1e-4)
     for i, marginal in enumerate(network.marginals):
@@ -69,4 +69,4 @@ def test_kl_direct_joint_fit_matches_marginals():
 def test_unknown_loss_raises():
     network = energy_network()
     with pytest.raises(ValueError, match="unknown loss"):
-        build_network(network, mode="exact", loss="not_a_real_loss")
+        build_network(network, loss="not_a_real_loss", return_joint=True)

@@ -1,6 +1,6 @@
 """End-to-end: extract a joint from an already-"learned" gum.BayesNet
 (marginals_and_joint_from_pyagrum), fit new cross-impact nodes conditioned
-on it (build_network(..., initial_joint=...)), and graft them back onto the
+on it (build_network(..., initial_joint=..., return_joint=True)), and graft them back onto the
 original network (graft_onto_pyagrum) -- the full "learn part of a network
 from data, add cross-impact-derived nodes downstream" workflow.
 
@@ -66,7 +66,7 @@ def _build_and_graft(learned_bn):
             (1, 2): np.array([[1.4, 0.6], [0.6, 1.4]]),
         },
     )
-    built = build_network(network, mode="exact", initial_joint=joint_yz)
+    built = build_network(network, initial_joint=joint_yz, return_joint=True)
     merged = graft_onto_pyagrum(learned_bn, built, n_given=2)
     return built, merged, joint_yz
 

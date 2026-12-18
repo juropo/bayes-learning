@@ -1,4 +1,4 @@
-"""build_network(..., initial_joint=...): seeding the running joint with an
+"""build_network(..., initial_joint=..., return_joint=True): seeding the running joint with an
 already-known distribution over a prefix of factors (e.g. from an
 already-learned pyAgrum network -- see test_pyagrum_roundtrip.py for the
 full pyAgrum-integrated version), so those factors are treated as given
@@ -42,7 +42,7 @@ def _network_with_new_factor_c():
 
 def test_given_prefix_cpts_are_derived_exactly_from_the_seeded_joint():
     network, _ = _network_with_new_factor_c()
-    built = build_network(network, mode="exact", initial_joint=TRUE_JOINT_AB)
+    built = build_network(network, initial_joint=TRUE_JOINT_AB, return_joint=True)
 
     assert np.allclose(built.cpts[0], MARGINAL_A)
     expected_b_given_a = (TRUE_JOINT_AB / MARGINAL_A[:, None]).T  # shape (n_B, n_A)
@@ -53,7 +53,7 @@ def test_seeded_prefix_correlation_survives_into_the_final_joint_unchanged():
     """The whole point: fitting the new factor C must not distort A and B's
     (already-known, correlated) joint at all."""
     network, marginal_c = _network_with_new_factor_c()
-    built = build_network(network, mode="exact", initial_joint=TRUE_JOINT_AB)
+    built = build_network(network, initial_joint=TRUE_JOINT_AB, return_joint=True)
 
     assert np.allclose(built.joint.sum(axis=2), TRUE_JOINT_AB)
     assert np.allclose(built.joint.sum(axis=(0, 1)), marginal_c, atol=1e-5)
@@ -64,10 +64,4 @@ def test_mismatched_marginal_raises():
     network, _ = _network_with_new_factor_c()
     network.marginals[0] = np.array([0.9, 0.1])  # inconsistent with TRUE_JOINT_AB's own A-marginal
     with pytest.raises(ValueError, match="doesn't match"):
-        build_network(network, mode="exact", initial_joint=TRUE_JOINT_AB)
-
-
-def test_initial_joint_requires_exact_mode():
-    network, _ = _network_with_new_factor_c()
-    with pytest.raises(ValueError, match='mode="exact"'):
-        build_network(network, mode="independent", initial_joint=TRUE_JOINT_AB)
+        build_network(network, initial_joint=TRUE_JOINT_AB, return_joint=True)

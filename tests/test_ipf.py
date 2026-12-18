@@ -29,20 +29,20 @@ def _assert_matches_marginals(built, network, atol=1e-6):
 
 def test_ipf_matches_marginals_on_energy_network():
     network = energy_network()
-    built = build_network(network, mode="exact", loss="kl", engine="ipf")
+    built = build_network(network, loss="kl", engine="ipf", return_joint=True)
     _assert_matches_marginals(built, network)
 
 
 def test_ipf_matches_marginals_on_printing_network():
     network = printing_network()
-    built = build_network(network, mode="exact", loss="kl", engine="ipf")
+    built = build_network(network, loss="kl", engine="ipf", return_joint=True)
     _assert_matches_marginals(built, network, atol=1e-8)
 
 
 def test_ipf_broadly_agrees_with_cvxpy_kl():
     network = energy_network()
-    cvxpy_built = build_network(network, mode="exact", loss="kl", engine="cvxpy")
-    ipf_built = build_network(network, mode="exact", loss="kl", engine="ipf")
+    cvxpy_built = build_network(network, loss="kl", engine="cvxpy", return_joint=True)
+    ipf_built = build_network(network, loss="kl", engine="ipf", return_joint=True)
 
     total_abs_diff = np.abs(cvxpy_built.joint - ipf_built.joint).sum()
     # Two different numerical methods solving a (for this network) mildly
@@ -53,7 +53,7 @@ def test_ipf_broadly_agrees_with_cvxpy_kl():
 
 
 def test_ipf_finds_the_same_most_likely_partial_scenario_as_cvxpy():
-    built = build_network(printing_network(), mode="exact", loss="kl", engine="ipf")
+    built = build_network(printing_network(), loss="kl", engine="ipf", return_joint=True)
     partial = built.joint.sum(axis=(7, 8, 9, 10))
     assert partial[1, 1, 1, 1, 1, 1, 1] == partial.max()
 
@@ -77,4 +77,4 @@ def test_ipf_direct_joint_fit_matches_marginals():
 def test_ipf_requires_kl_loss():
     network = energy_network()
     with pytest.raises(ValueError, match="engine=\"ipf\""):
-        build_network(network, mode="exact", loss="least_squares", engine="ipf")
+        build_network(network, loss="least_squares", engine="ipf", return_joint=True)

@@ -29,7 +29,7 @@ from cross_impact.influence_diagram import (
 
 @pytest.fixture
 def built():
-    return build_network(energy_network(), mode="exact")
+    return build_network(energy_network(), return_joint=True)
 
 
 def test_promoted_node_becomes_a_decision(built):

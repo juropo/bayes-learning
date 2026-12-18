@@ -13,7 +13,7 @@ from cross_impact import build_network, printing_network
 
 @pytest.fixture(scope="module")
 def built():
-    return build_network(printing_network(), mode="exact")
+    return build_network(printing_network(), return_joint=True)
 
 
 def test_marginals_are_matched_exactly(built):

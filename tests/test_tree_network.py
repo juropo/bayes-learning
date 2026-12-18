@@ -6,11 +6,9 @@ parameters and the output of the computation are nonsense") but that the
 network can be built at all, quickly, once conditional independence keeps
 each node's fitting problem small regardless of how many factors precede it.
 
-Matches tree_network.m's shortcut of using independentPD.m instead of the
-true running joint (mode="independent" here): tracking an exact joint over
-121 binary/ternary factors is infeasible (3**121 possible scenarios), so
-each node's parent distribution is approximated as the outer product of its
-parents' own marginals.
+Tracking the full joint over 121 ternary factors is infeasible (3**121
+scenarios), so this also checks that build_network's exact parent
+distributions (variable elimination over each node's ancestors) stay cheap.
 """
 
 import time
@@ -62,7 +60,7 @@ def test_builds_121_factor_tree_quickly():
     network = _random_tree_network()
 
     start = time.time()
-    built = build_network(network, mode="independent")
+    built = build_network(network)
     elapsed = time.time() - start
 
     assert elapsed < 30, f"took {elapsed:.1f}s -- conditional independence should keep this fast"
@@ -73,7 +71,7 @@ def test_every_cpt_is_a_valid_conditional_distribution():
     # Tolerances are solver precision, not correctness margin: cvxpy's default
     # solver for this problem shape converges to constraint satisfaction
     # within ~1e-4, not to machine precision.
-    built = build_network(_random_tree_network(seed=1), mode="independent")
+    built = build_network(_random_tree_network(seed=1))
     for factor, cpt in zip(built.network.factors, built.cpts):
         assert cpt.shape[0] == factor.n_states
         assert np.all(cpt >= -1e-4)
